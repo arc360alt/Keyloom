@@ -1,4 +1,5 @@
-"""Non-GK6X keyboards for Keyloom: Redragon (SinoWealth 258A:010C), Royal Kludge (Rangoli data) and QMK/VIA.
+"""Non-GK6X keyboards for Keyloom: Redragon (SinoWealth 258A:010C), Royal Kludge (Rangoli data), QMK/VIA and
+Razer (OpenRazer kernel driver).
 
 Every driver answers the same calls, so the app has one code path for all of them:
 
@@ -1229,7 +1230,424 @@ class VIA:
         pass
 
 
-DRIVERS = {"redragon": Redragon(), "rk": RK(), "via": VIA()}
+# =============================================================================================================
+# Razer, through the OpenRazer kernel driver (github.com/openrazer/openrazer)
+# =============================================================================================================
+# OpenRazer's kernel modules (razerkbd, razermouse, razeraccessory, razerkraken) expose every device as a folder
+# in /sys/bus/hid/drivers/<module>/<0003:1532:PID.N>/ with one file per supported effect: writing bytes to
+# matrix_effect_static sets that effect, matrix_custom_frame takes per-LED colors, and so on. Only the effects a
+# device supports get a file, so we offer exactly those. Matrix sizes come from the OpenRazer daemon's hardware
+# definitions and key positions from Polychromatic's device maps (both downloaded, read as data, never run).
+# Razer keyboards can't be remapped in hardware, so this is lighting only.
+
+# Linux (evdev) key codes -> (label, x, w, h) on a full-size ANSI board, in key units; y comes from the LED row
+_EVDEV_GEO = {}
+for _row in [
+    [(1, "Esc", 0)] + [(59 + i, f"F{i + 1}", 2 + i) for i in range(4)] + [(63 + i, f"F{i + 5}", 6.5 + i) for i in range(4)]
+    + [(67, "F9", 11), (68, "F10", 12), (87, "F11", 13), (88, "F12", 14), (99, "PrtSc", 15.25), (70, "ScrLk", 16.25),
+       (119, "Pause", 17.25)],
+    [(41, "`", 0)] + [(2 + i, "1234567890"[i], 1 + i) for i in range(10)]
+    + [(12, "-", 11), (13, "=", 12), (14, "Bksp", 13, 2), (110, "Ins", 15.25), (102, "Home", 16.25), (104, "PgUp", 17.25),
+       (69, "Num", 18.5), (98, "/", 19.5), (55, "*", 20.5), (74, "-", 21.5)],
+    [(15, "Tab", 0, 1.5)] + [(16 + i, "QWERTYUIOP"[i], 1.5 + i) for i in range(10)]
+    + [(26, "[", 11.5), (27, "]", 12.5), (43, "\\", 13.5, 1.5), (111, "Del", 15.25), (107, "End", 16.25),
+       (109, "PgDn", 17.25), (71, "7", 18.5), (72, "8", 19.5), (73, "9", 20.5), (78, "+", 21.5, 1, 2)],
+    [(58, "Caps", 0, 1.75)] + [(30 + i, "ASDFGHJKL"[i], 1.75 + i) for i in range(9)]
+    + [(39, ";", 10.75), (40, "'", 11.75), (28, "Enter", 12.75, 2.25), (75, "4", 18.5), (76, "5", 19.5), (77, "6", 20.5)],
+    [(42, "Shift", 0, 2.25)] + [(44 + i, "ZXCVBNM"[i], 2.25 + i) for i in range(7)]
+    + [(51, ",", 9.25), (52, ".", 10.25), (53, "/", 11.25), (54, "Shift", 12.25, 2.75), (103, "↑", 16.25),
+       (79, "1", 18.5), (80, "2", 19.5), (81, "3", 20.5), (96, "Ent", 21.5, 1, 2)],
+    [(29, "Ctrl", 0, 1.25), (125, "Win", 1.25, 1.25), (56, "Alt", 2.5, 1.25), (57, "Space", 3.75, 6.25),
+     (100, "Alt", 10, 1.25), (126, "Win", 11.25, 1.25), (127, "Menu", 12.5, 1.25), (97, "Ctrl", 13.75, 1.25),
+     (105, "←", 15.25), (108, "↓", 16.25), (106, "→", 17.25), (82, "0", 18.5, 2), (83, ".", 20.5)],
+]:
+    for _k in _row:
+        _EVDEV_GEO[_k[0]] = (_k[1], _k[2], _k[3] if len(_k) > 3 else 1, _k[4] if len(_k) > 4 else 1)
+_EVDEV_GEO[86] = ("\\", 1.25, 1, 1)                  # ISO key next to left Shift
+for _i in range(5):                                  # M1–M5 macro column (F13–F17) left of the main block
+    _EVDEV_GEO[183 + _i] = (f"M{_i + 1}", -1.25, 1, 1)
+_EVDEV_EXTRA = {113: "Mute", 114: "Vol−", 115: "Vol+", 163: "Next", 164: "Play", 165: "Prev", 166: "Stop",
+                142: "Sleep", "FN": "Fn", "LOGO": "Logo"}
+
+
+class Razer:
+    MODULES = ("razerkbd", "razermouse", "razeraccessory", "razerkraken")
+    HW_FILES = ("device_base", "keyboards", "mouse", "mouse_mat", "accessory", "headsets", "core", "monitor")
+    # Default device maps by matrix size, for keyboards Polychromatic has no map of its own (Razer reuses these)
+    DEFAULT_MAPS = {(6, 22): "cynosa_v2_en_US.json", (6, 18): "huntsman_te_en_US.json",
+                    (5, 15): "huntsman_mini_en_US.json", (8, 22): "huntsman_v2_analog_en_GB.json"}
+    # Mistakes in Polychromatic's maps: {file: {code: [col, row] or None to drop}}
+    MAP_FIXES = {"blackwidow_m_keys.json": {"59": [3, 0], "57": [7, 5]},   # Space was filed under F1's code
+                 "blackwidow_elite.json": {"114": None, "111": [15, 2]}}  # and Delete under Volume down
+    OFF, STATIC, BREATH, SPECTRUM, WAVE_R, WAVE_L, REACTIVE, STARLIGHT, WHEEL_R, WHEEL_L, CUSTOM = range(11)
+
+    def __init__(self):
+        self.root = DATA / "tools/openrazer"
+        self._defs = None
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def sysfs() -> Path:
+        return Path(os.environ.get("KEYLOOM_RAZER_SYSFS") or "/sys/bus/hid/drivers")
+
+    # data ---------------------------------------------------------------------------------------------------
+    def ensure_data(self):
+        with self._lock:
+            hw, maps = self.root / "hardware", self.root / "devicemaps"
+            if (hw / "keyboards.py").is_file() and (maps / "maps.json").is_file():
+                return
+            base = "https://raw.githubusercontent.com/openrazer/openrazer/HEAD/daemon/openrazer_daemon/hardware"
+            files = {f"hardware/{n}.py": f"{base}/{n}.py" for n in self.HW_FILES}
+            poly = "https://raw.githubusercontent.com/polychromatic/polychromatic/HEAD/data/devicemaps"
+            index = _fetch(f"{poly}/maps.json")
+            files.update({f"devicemaps/{s}": f"{poly}/{s}" for s in sorted({
+                m["scancode"] for m in json.loads(index).values() if m.get("scancode")})})
+            tmp = self.root.with_suffix(".part")
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+            for rel, url in files.items():
+                (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+                (tmp / rel).write_bytes(_fetch(url))
+            (tmp / "devicemaps/maps.json").write_bytes(index)
+            shutil.rmtree(self.root, ignore_errors=True)
+            tmp.rename(self.root)
+
+    def defs(self) -> dict:
+        """{pid: {"dims": [rows, cols] | None, "wave": (dirs), "kind": "keyboard" | …}} from the daemon's classes."""
+        if self._defs is not None:
+            return self._defs
+        import ast
+        classes = {}
+        for f in sorted((self.root / "hardware").glob("*.py")):
+            try:
+                tree = ast.parse(f.read_text())
+            except (OSError, SyntaxError):
+                continue
+            for node in tree.body:
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                attrs = {}
+                for st in node.body:
+                    if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                        try:
+                            attrs[st.targets[0].id] = ast.literal_eval(st.value)
+                        except ValueError:
+                            pass
+                classes[node.name] = ([b.id for b in node.bases if isinstance(b, ast.Name)], attrs, f.stem)
+
+        def get(name, attr, depth=0):
+            if name not in classes or depth > 20:
+                return None
+            bases, attrs, _ = classes[name]
+            if attr in attrs:
+                return attrs[attr]
+            for b in bases:
+                v = get(b, attr, depth + 1)
+                if v is not None:
+                    return v
+            return None
+
+        out = {}
+        for name, (_, attrs, stem) in classes.items():
+            pids = attrs.get("USB_PID")
+            if pids is None:
+                continue
+            for pid in pids if isinstance(pids, (list, tuple)) else [pids]:
+                dims = get(name, "MATRIX_DIMS") if get(name, "HAS_MATRIX") else None
+                out[int(pid)] = {"dims": list(dims) if dims and dims[0] > 0 and dims[1] > 0 else None,
+                                 "wave": tuple(get(name, "WAVE_DIRS") or (1, 2)), "kind": {
+                                     "keyboards": "keyboard", "mouse": "mouse", "mouse_mat": "mouse mat",
+                                     "headsets": "headset"}.get(stem, "accessory")}
+        self._defs = out
+        return out
+
+    def _devmap(self, name: str, dims, kind) -> dict | None:
+        """Polychromatic's {evdev code: [col, row]} for this device, or a standard one for its matrix size."""
+        d = self.root / "devicemaps"
+        try:
+            maps = json.loads((d / "maps.json").read_text())
+        except (OSError, ValueError):
+            return None
+        want = name.lower().replace("razer ", "").strip()
+        pick = None
+        for title, m in maps.items():
+            base = title.lower().split(" (")[0].replace("razer ", "").strip()
+            if base == want and m.get("scancode") and [m.get("rows"), m.get("cols")] == dims:
+                pick = m["scancode"]
+                break
+        exact = pick is not None
+        if pick is None and kind == "keyboard":
+            pick = self.DEFAULT_MAPS.get(tuple(dims))
+        try:
+            m = json.loads((d / pick).read_text()) if pick else None
+        except (OSError, ValueError):
+            return None
+        for code, pos in self.MAP_FIXES.get(pick, {}).items() if m else ():
+            if pos is None:
+                m.pop(code, None)
+            else:
+                m[code] = pos
+        if m and not exact:              # a stand-in map: keep the standard keys, not that model's extras
+            m = {k: v for k, v in m.items() if k == "FN" or k.isdigit() and int(k) in _EVDEV_GEO and int(k) < 128}
+        return m
+
+    # devices ------------------------------------------------------------------------------------------------
+    def _dirs(self):
+        import re
+        for mod in self.MODULES:
+            base = self.sysfs() / mod
+            if not base.is_dir():
+                continue
+            for d in sorted(base.iterdir()):
+                m = re.fullmatch(r"[0-9A-Fa-f]{4}:1532:([0-9A-Fa-f]{4})\.[0-9A-Fa-f]+", d.name)
+                if m and any(d.glob("matrix_effect_*")):
+                    yield d, int(m.group(1), 16)
+
+    @staticmethod
+    def _read(d: Path, name: str, default: str = "") -> str:
+        try:
+            return (d / name).read_text(errors="replace").strip()
+        except OSError:
+            return default
+
+    def find(self):
+        out, seen = [], set()
+        for d, pid in self._dirs():
+            seen.add(pid)
+            name = self._read(d, "device_type") or f"Razer device {pid:04x}"
+            dev = {"path": f"razer:{d.parent.name}/{d.name}", "link": "USB", "wired": True, "product": name,
+                   "model_id": None, "model_name": name, "supported": True, "driver": "razer",
+                   "usb_id": f"1532:{pid:04x}", "ok": True}
+            effects = list(d.glob("matrix_effect_*"))
+            if not all(os.access(f, os.W_OK) for f in effects):
+                dev.update(ok=False, error="OpenRazer is installed, but its device files aren't writable by you. "
+                                           "Add yourself to the plugdev group (sudo gpasswd -a $USER plugdev), "
+                                           "then log out and back in.")
+            out.append(dev)
+        # Razer keyboards with no OpenRazer driver bound: say what to install instead of hiding them
+        if not any((self.sysfs() / m).is_dir() for m in self.MODULES):
+            pids = sorted({d["product_id"] for d in hid.enumerate() if d["vendor_id"] == 0x1532} - seen)
+            if pids:
+                try:
+                    self.ensure_data()
+                    kinds = {p: v["kind"] for p, v in self.defs().items()}
+                except Exception:
+                    kinds = {}
+                for pid in pids:
+                    if kinds.get(pid, "keyboard") != "keyboard":
+                        continue
+                    out.append({"path": f"razer:missing:{pid:04x}", "link": "USB", "wired": True,
+                                "product": "Razer keyboard", "model_id": None, "model_name": "Razer keyboard",
+                                "driver": "razer", "usb_id": f"1532:{pid:04x}", "ok": False,
+                                "error": "Install the OpenRazer driver (openrazer-driver-dkms, or "
+                                         "openrazer-meta on most distributions; see openrazer.github.io) "
+                                         "and replug the keyboard."})
+        return out
+
+    def _dev(self, path: str) -> tuple[Path, int]:
+        if not path.startswith("razer:") or path.startswith("razer:missing:"):
+            raise Fail("Install the OpenRazer driver first.")
+        d = self.sysfs() / path[len("razer:"):]
+        if not d.is_dir():
+            raise Fail("The device isn't connected any more (unplugged?).")
+        return d, int(d.name.split(":")[2].split(".")[0], 16)
+
+    def _info(self, d: Path, pid: int):
+        try:
+            self.ensure_data()
+            info = self.defs().get(pid) or {}
+        except Exception:
+            info = {}
+        return info.get("dims"), tuple(info.get("wave") or (1, 2)), info.get("kind", "keyboard")
+
+    def _state(self, pid):
+        return _load_state(f"razer-{pid:04x}.json", {"mode": self.SPECTRUM, "brightness": 100, "speed": 2,
+                                                     "color": "00ff00", "random": False, "sleep": 0, "paint": {}})
+
+    def _layout(self, name, dims, kind):
+        rows, cols = dims
+        keys = []
+        m = self._devmap(name, dims, kind)
+        if m:
+            entries = []
+            for code, (col, row) in m.items():
+                c = int(code) if str(code).isdigit() else code
+                if row < rows and col < cols:
+                    entries.append((c not in _EVDEV_GEO, c, row, col))
+            entries.sort(key=lambda e: (e[0], e[3], str(e[1])))   # keys we can place first, then the extras
+            codes = {e[1] for e in entries}
+            iso = 86 in codes
+            frow = any(e[1] == 59 and e[2] == 0 for e in entries)
+            used, placed = set(), []
+
+            def free(x, w, row):
+                return all(p[6] != row or x + w <= p[1] + 0.01 or p[1] + p[2] <= x + 0.01 for p in placed)
+
+            for _, c, row, col in entries:
+                if (row, col) in used:
+                    continue                                  # Fn-layer media codes etc. share an LED with a key
+                geo = _EVDEV_GEO.get(c)
+                if c == "FN":                                 # Razer puts Fn where the right Win key would be
+                    slot = [k for k in (126, 127) if k not in codes]
+                    geo = ("Fn",) + _EVDEV_GEO[slot[0]][1:] if slot else None
+                elif c == "LOGO":                             # the logo LED: a cell above the keyboard
+                    used.add((row, col))
+                    placed.append(("Logo", 10, 1, 1, col, row, -1.25))
+                    continue
+                if geo and iso:
+                    geo = {42: ("Shift", 0, 1.25, 1), 43: ("#", 12.75, 1, 1), 28: ("Enter", 13.75, 1.25, 1)}.get(c, geo)
+                if geo is None:                               # media / volume keys: above or beside their LED column
+                    label = _EVDEV_EXTRA.get(c, str(c))
+                    xs = sorted(p[1] for p in placed if p[4] == col and p[2] == 1)
+                    left = [p for p in placed if p[6] == row and p[4] < col]
+                    cands = ([xs[len(xs) // 2]] if xs else []) + \
+                            ([max(left, key=lambda p: p[4])[1] + max(left, key=lambda p: p[4])[2]] if left else [])
+                    x = next((x for x in cands if free(x, 1, row)), None)
+                    if x is None:
+                        continue                              # nowhere sensible to draw it
+                    geo = (label, x, 1, 1)
+                label, x, w, h = geo
+                used.add((row, col))
+                placed.append((label, x, w, h, col, row, row))
+            for label, x, w, h, col, row, y in placed:          # y: drawn row (LED row, or above the board)
+                y += 0.25 if frow and y > 0 else 0
+                keys.append(_key(f"r{row}c{col}", label, row * cols + col, x * U, y * U, w * U - 4, h * U - 4))
+        else:                                                 # no map: the LED grid as it is
+            for r in range(rows):
+                for c in range(cols):
+                    keys.append(_key(f"r{r}c{c}", "", r * cols + c, c * U, r * U, U - 4, U - 4))
+        if keys:                                              # start at 0,0 (60% boards have no F-row etc.)
+            x0, y0 = min(k["x"] for k in keys), min(k["y"] for k in keys)
+            for k in keys:
+                k["x"] -= x0
+                k["y"] -= y0
+        return keys
+
+    def _modes(self, d: Path, can_paint):
+        has = lambda e: (d / f"matrix_effect_{e}").exists()
+        modes = []
+        add = lambda i, label, color=False, speed=False, random=False: modes.append(
+            {"id": i, "label": label, "color": color, "speed": speed, "brightness": i != self.OFF, "random": random})
+        if has("none"):
+            add(self.OFF, "Off")
+        if has("static"):
+            add(self.STATIC, "Static", color=True)
+        if has("breath"):
+            add(self.BREATH, "Breathing", color=True, random=True)
+        if has("spectrum"):
+            add(self.SPECTRUM, "Spectrum cycling")
+        if has("wave"):
+            add(self.WAVE_R, "Wave →")
+            add(self.WAVE_L, "Wave ←")
+        if has("reactive"):
+            add(self.REACTIVE, "Reactive", color=True, speed=True)
+        if has("starlight"):
+            add(self.STARLIGHT, "Starlight", color=True, speed=True, random=True)
+        if has("wheel"):
+            add(self.WHEEL_R, "Wheel ↻")
+            add(self.WHEEL_L, "Wheel ↺")
+        if can_paint:
+            add(self.CUSTOM, "Custom (per key)")
+        return modes
+
+    def open(self, path):
+        d, pid = self._dev(path)
+        name = self._read(d, "device_type") or f"Razer device {pid:04x}"
+        dims, _, kind = self._info(d, pid)
+        can_paint = bool(dims) and (d / "matrix_custom_frame").exists() and (d / "matrix_effect_custom").exists()
+        keys = self._layout(name, dims, kind) if dims else []
+        st = self._state(pid)
+        b = self._read(d, "matrix_brightness")
+        if b.isdigit():
+            st["brightness"] = round(int(b) * 100 / 255)
+        modes = self._modes(d, can_paint)
+        lighting = {"modes": modes, "brightness_max": 100 if (d / "matrix_brightness").exists() else 0,
+                    "speed_max": 3, "speed_min": 1, "has_random": True, "has_sleep": False,
+                    "state": {k: st[k] for k in ("mode", "brightness", "speed", "color", "random", "sleep")},
+                    "custom_mode": self.CUSTOM if can_paint else None, "paint_colors": st["paint"]} if modes else None
+        firmware = self._read(d, "firmware_version")
+        return {"driver": "razer", "driver_label": "Razer (OpenRazer driver)" + (f", firmware {firmware}" if firmware else ""),
+                "keyboard": _keyboard_model(name, keys),
+                "slots": [], "profiles": [], "actions": {"actions": [], "knob_actions": [], "macros": []},
+                "lighting": lighting, "paint": can_paint,
+                "keys_note": "Razer keyboards can't remap keys in hardware.",
+                "lighting_note": "Pick Custom (per key) to paint keys one by one: click keys with a color selected, "
+                                 "then press Write colors." if can_paint else ""}
+
+    def _write(self, d: Path, name: str, data: bytes):
+        try:
+            with open(d / name, "wb", buffering=0) as f:     # one write() call: the driver parses it as one command
+                f.write(data)
+        except PermissionError as e:
+            raise Fail("Can't write to OpenRazer's device files: add yourself to the plugdev group "
+                       "(sudo gpasswd -a $USER plugdev), then log out and back in.") from e
+        except OSError as e:
+            raise Fail(f"The device rejected {name} ({e.strerror or e}).") from e
+
+    def _frame(self, st, dims) -> bytes:
+        rows, cols = dims
+        out = bytearray()
+        for r in range(rows):
+            out += bytes([r, 0, cols - 1])
+            for c in range(cols):
+                out += bytes(_rgb(st["paint"].get(str(r * cols + c), "000000")))
+        return bytes(out)
+
+    def _apply(self, d, pid, st):
+        mode, rgb = int(st["mode"]), bytes(_rgb(st["color"]))
+        rate = 4 - max(1, min(3, int(st["speed"])))               # the driver's 1 is fastest / shortest
+        if mode == self.OFF:
+            self._write(d, "matrix_effect_none", b"1")
+        elif mode == self.STATIC:
+            self._write(d, "matrix_effect_static", rgb)
+        elif mode == self.BREATH:
+            self._write(d, "matrix_effect_breath", b"1" if st["random"] else rgb)
+        elif mode == self.SPECTRUM:
+            self._write(d, "matrix_effect_spectrum", b"1")
+        elif mode in (self.WAVE_R, self.WAVE_L):              # (right, left): (1, 2) on most, (0, 1) on some
+            wave = self._info(d, pid)[1]
+            self._write(d, "matrix_effect_wave", str(wave[0] if mode == self.WAVE_R else wave[-1]).encode())
+        elif mode == self.REACTIVE:
+            self._write(d, "matrix_effect_reactive", bytes([rate]) + rgb)
+        elif mode == self.STARLIGHT:
+            self._write(d, "matrix_effect_starlight", bytes([rate]) + (b"" if st["random"] else rgb))
+        elif mode in (self.WHEEL_R, self.WHEEL_L):
+            self._write(d, "matrix_effect_wheel", b"1" if mode == self.WHEEL_R else b"2")
+        elif mode == self.CUSTOM:
+            dims = self._info(d, pid)[0]
+            if not dims:
+                raise Fail("Keyloom doesn't know this device's LED matrix size.")
+            self._write(d, "matrix_custom_frame", self._frame(st, dims))
+            self._write(d, "matrix_effect_custom", b"1")
+        if mode != self.OFF and (d / "matrix_brightness").exists():
+            self._write(d, "matrix_brightness", str(round(int(st["brightness"]) * 255 / 100)).encode())
+
+    def bind(self, path, slot, key, binding):
+        raise Fail("Razer keyboards can't remap keys in hardware.")
+
+    def light(self, path, s):
+        d, pid = self._dev(path)
+        st = self._state(pid)
+        for k in ("mode", "brightness", "speed", "color", "random"):
+            if k in s and s[k] is not None:
+                st[k] = s[k]
+        self._apply(d, pid, st)
+        _save_state(f"razer-{pid:04x}.json", st)
+        return {k: st[k] for k in ("mode", "brightness", "speed", "color", "random", "sleep")}
+
+    def paint(self, path, colors):
+        d, pid = self._dev(path)
+        st = self._state(pid)
+        st["paint"] = {str(k): v for k, v in colors.items()}
+        st["mode"] = self.CUSTOM
+        self._apply(d, pid, st)
+        _save_state(f"razer-{pid:04x}.json", st)
+
+    def stop(self):
+        pass
+
+
+DRIVERS = {"redragon": Redragon(), "rk": RK(), "via": VIA(), "razer": Razer()}
 _BY_PATH: dict[str, str] = {}
 
 

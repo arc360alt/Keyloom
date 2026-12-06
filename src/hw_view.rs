@@ -1,4 +1,4 @@
-//! Lighting and device pages for keyboards driven by drivers.py (Redragon, Royal Kludge, QMK/VIA): the keyboard
+//! Lighting and device pages for keyboards driven by drivers.py (Redragon, Royal Kludge, QMK/VIA, Razer): the keyboard
 //! stores one lighting mode with brightness / speed / color, all written right away.
 
 use gpui::{AnyElement, Context, ParentElement, Styled, div, prelude::*, px, uniform_list};
@@ -21,6 +21,8 @@ impl Studio {
         let st = light.state.clone();
         let mode = light.modes.iter().find(|m| m.id == st.mode).cloned();
         let custom = light.custom_mode == Some(st.mode);
+        let random_ok = light.has_random && mode.as_ref().and_then(|m| m.random).unwrap_or(true);
+        let random_on = st.random && random_ok;
         let panel_w = 380.;
 
         // keyboard preview: painted colors in Custom mode, the chosen color otherwise
@@ -29,7 +31,7 @@ impl Studio {
         let fill = crate::app::parse_hex(&st.color).unwrap_or(0xffffff);
         let colors: std::collections::HashMap<i64, u32> = if hw.paint && custom {
             self.hw_paint.clone()
-        } else if mode.as_ref().map(|m| m.color).unwrap_or(false) && !st.random {
+        } else if mode.as_ref().map(|m| m.color).unwrap_or(false) && !random_on {
             self.kb.as_ref().map(|k| k.keys.iter().map(|k| (k.led, fill)).collect()).unwrap_or_default()
         } else {
             Default::default()
@@ -162,8 +164,8 @@ impl Studio {
                 }),
             ));
         }
-        if light.has_random && shows_color {
-            let random = st.random;
+        if random_ok && shows_color {
+            let random = random_on;
             controls = controls.child(div().flex().gap(px(8.))
                 .child(chip("hw-fixed", "One color", !random, cx.listener(|this, _, _, cx| this.hw_light(json!({"random": false}), cx))))
                 .child(chip("hw-random", "Random colors", random, cx.listener(|this, _, _, cx| this.hw_light(json!({"random": true}), cx)))));
@@ -224,6 +226,7 @@ impl Studio {
                 "via" => "QMK keyboards with VIA enabled: the layout comes from the VIA keyboard definitions (usevia.app); keys and lighting are read from and written to the keyboard directly, like in VIA.",
                 "rk" => "Royal Kludge and related SinoWealth keyboards: layouts and key codes come from the Rangoli project (github.com/rnayabed/rangoli). The keyboard can't report its settings, so the last ones written from here are shown.",
                 "redragon" => "Redragon Antonium Pro 108: based on the REDriver reverse engineering (USB captures of the official software). The keyboard can't report its settings, so the last ones written from here are shown.",
+                "razer" => "Razer devices through the OpenRazer kernel driver (openrazer.github.io), which you install from your distribution. Only the effects the driver offers for this model are listed; matrix sizes come from OpenRazer and key positions from Polychromatic's device maps. Razer keyboards can't remap keys in hardware.",
                 _ => "",
             }))))
             .into_any_element()

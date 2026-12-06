@@ -34,7 +34,7 @@ pub struct DeviceInfo {
     pub model_name: Option<String>,
     pub supported: Option<bool>,
     pub error: Option<String>,
-    /// "gk6x" (OpenGK6X), or a drivers.py driver: "redragon", "rk", "via"
+    /// "gk6x" (OpenGK6X), or a drivers.py driver: "redragon", "rk", "via", "razer"
     #[serde(default)]
     pub driver: String,
     pub usb_id: Option<String>,
@@ -46,7 +46,7 @@ impl DeviceInfo {
     }
 }
 
-/// A keyboard handled by drivers.py (Redragon, Royal Kludge, QMK/VIA): what `hw_open` returns besides the
+/// A keyboard handled by drivers.py (Redragon, Royal Kludge, QMK/VIA, Razer): what `hw_open` returns besides the
 /// layout, key layers and actions (which reuse the GK6X types).
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct HwInfo {
@@ -94,6 +94,9 @@ pub struct HwMode {
     pub speed: bool,
     #[serde(default)]
     pub brightness: bool,
+    /// Whether "Random colors" applies to this mode (missing: every color mode, when the driver has random)
+    #[serde(default)]
+    pub random: Option<bool>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]

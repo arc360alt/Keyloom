@@ -37,7 +37,7 @@ impl Render for Studio {
 impl Studio {
     fn app_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let (title, subtitle) = match self.route {
-            Route::Home => ("Keyloom".to_string(), Some("Keyboard configurator: Skyloong / GK6X, Royal Kludge, Redragon, QMK / VIA".to_string())),
+            Route::Home => ("Keyloom".to_string(), Some("Keyboard configurator: Skyloong / GK6X, Royal Kludge, Redragon, Razer, QMK / VIA".to_string())),
             Route::Settings => ("Settings".to_string(), None),
             Route::Device => (
                 self.dev.as_ref().map(|d| d.title()).unwrap_or_default(),
@@ -229,6 +229,7 @@ impl Studio {
                     "via" => "QMK / VIA",
                     "rk" => "Royal Kludge",
                     "redragon" => "Redragon",
+                    "razer" => "Razer (OpenRazer)",
                     other => other,
                 },
                 d.usb_id.clone().unwrap_or_else(|| "USB".into())
@@ -499,7 +500,7 @@ impl Studio {
             .child(card_header("About", None))
             .child(
                 div().flex().flex_col().gap(px(6.)).px(px(16.)).pb(px(16.))
-                    .child(body("Keyloom 0.1 — one Material Design configurator for Skyloong / GK6X, Royal Kludge, Redragon and QMK / VIA keyboards."))
+                    .child(body("Keyloom 0.1 — one Material Design configurator for Skyloong / GK6X, Royal Kludge, Redragon, Razer and QMK / VIA keyboards."))
                     .child(body("Keyboard protocol: OpenGK6X by AbdulWasayWk (GPL-3.0), building on pixeltris/GK6X (MIT). Keyboard data © the GK6X software's makers, extracted from your own download. 7-Zip by Igor Pavlov (LGPL). Roboto font (Apache-2.0)."))
                     .child(info_row("Your settings", env.config_dir.clone()))
                     .child(info_row("Downloads & tools", root.display().to_string())),

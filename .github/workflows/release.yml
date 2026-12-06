@@ -1,0 +1,145 @@
+# Builds Keyloom for every platform it runs on (Linux x86_64 and aarch64; the backend needs Linux hidraw).
+# A push whose commit message contains a version such as "V1.2.0" also publishes a GitHub release tagged V1.2.0
+# with the builds attached. Other pushes and pull requests only build, as a check.
+name: Build and release
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Read version from commit message
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+      version: ${{ steps.find.outputs.version }}
+      release: ${{ steps.find.outputs.release }}
+    steps:
+      - id: find
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # First "V<number>..." word in the commit message: V1, V1.2, V1.2.3, V1.2.3-beta.1
+          tag=$(printf '%s\n' "$MESSAGE" | grep -oE '(^|[^[:alnum:]])V[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z.]+)?' | head -n1 | sed -E 's/^[^V]*//' || true)
+          if [ -z "$tag" ] || [ "$EVENT" != "push" ]; then
+            echo "No release (event: $EVENT, version: ${tag:-none})"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Cargo needs MAJOR.MINOR.PATCH: V1 -> 1.0.0, V1.2 -> 1.2.0
+          core=${tag#V}; pre=""
+          case "$core" in *-*) pre="-${core#*-}"; core=${core%%-*} ;; esac
+          IFS=. read -r major minor patch <<< "$core"
+          version="${major}.${minor:-0}.${patch:-0}${pre}"
+          echo "Releasing $tag (Cargo version $version)"
+          { echo "tag=$tag"; echo "version=$version"; echo "release=true"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 keeps the glibc requirement low, so the binary runs on older distributions too
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang cmake \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev libvulkan-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Set version from commit message
+        if: needs.version.outputs.release == 'true'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sed -i -E "0,/^version = \".*\"/s//version = \"$VERSION\"/" Cargo.toml
+          perl -0pi -e 's/(name = "keyloom"\nversion = )"[^"]*"/$1"$ENV{VERSION}"/' Cargo.lock
+          grep -A1 '^name = "keyloom"' Cargo.toml Cargo.lock
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package
+        env:
+          TAG: ${{ needs.version.outputs.tag || 'dev' }}
+        run: |
+          name="keyloom-${TAG}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/keyloom" README.md SUPPORTED_KEYBOARDS.md "dist/$name/"
+          cp assets/fonts/LICENSE-Roboto.txt "dist/$name/"
+          "dist/$name/keyloom" --help | head -n1
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keyloom-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the tag and the release with the built-in GITHUB_TOKEN
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Use a new version in the commit message."
+            exit 1
+          fi
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          printf '%s\n\n---\n\n' "$MESSAGE" > notes.md
+          cat >> notes.md <<'EOF'
+          **Install:** download the archive for your CPU (x86_64 for most PCs, aarch64 for ARM), unpack it and run `./keyloom`.
+          Requires Python 3.11+ and a GPU driver with Vulkan. On first start, install the udev rule from **Settings → Device access**.
+          EOF
+          gh release create "$TAG" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "Keyloom $TAG" \
+            --notes-file notes.md \
+            --generate-notes $prerelease

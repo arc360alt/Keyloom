@@ -9,12 +9,13 @@ different keyboards can be managed in one place.
 | **Skyloong / GK6X** (GK61, GK64, SK61, SK64, …) through [OpenGK6X](https://github.com/AbdulWasayWk/OpenGK6X) | Standard profile and profiles 1–3, normal and Fn layers, shortcuts, media keys, macros, presets | Built-in effect library, your own effects (solid, per-key paint, breathing, color cycle, wave, sweep), the Fn + ] effect list, live RGB from the computer |
 | **Royal Kludge** and other boards supported by [Rangoli](https://github.com/rnayabed/rangoli) (USB `258a`) | Full key map, including shortcuts and media keys | Every lighting mode with brightness, speed, sleep timer, single or random colors, and per-key colors in Custom mode |
 | **Redragon Antonium Pro 108** (`258a:010c`) | Every key on the normal layer, including M1–M4 | All built-in effects, each with its own color, brightness, speed and Colourful setting; Self-define per-key colors; solid / rainbow modes drawn by the computer |
+| **Razer** keyboards (and other Razer devices) through the [OpenRazer](https://openrazer.github.io) driver | Not possible: Razer keyboards can't remap keys in hardware | Every effect OpenRazer offers for the model (static, breathing, spectrum, wave, reactive, starlight, wheel), brightness, and per-key colors |
 | **QMK keyboards with VIA enabled** ([caniusevia.com](https://caniusevia.com)) | Every layer, including layer keys (MO / TG / TO), media keys, mouse buttons and shortcuts | RGB Matrix, RGB Light or backlight: effect, brightness, speed and color, saved to the keyboard |
 
-The full list of about 2,400 models is in [SUPPORTED_KEYBOARDS.md](SUPPORTED_KEYBOARDS.md). Regenerate it with
+The full list of about 2,600 models is in [SUPPORTED_KEYBOARDS.md](SUPPORTED_KEYBOARDS.md). Regenerate it with
 `scripts/supported_keyboards.py`.
 
-Changes to Royal Kludge, Redragon and QMK keyboards are written to the keyboard as soon as you make them. GK6X
+Changes to Royal Kludge, Redragon, Razer and QMK keyboards are written to the keyboard as soon as you make them. GK6X
 profiles are edited first and written with **Apply to keyboard**.
 
 ## Requirements
@@ -51,6 +52,12 @@ cargo build --release
    keyboards. QMK keyboards use many different USB IDs; if one can't be opened, Keyloom's error message gives the
    exact line to add for it. Replug the keyboard after installing the rule.
 
+   **Razer** devices are handled by the OpenRazer kernel driver instead, which Keyloom can't download for you:
+   install it from your distribution (see [openrazer.github.io](https://openrazer.github.io); usually a package
+   called `openrazer-driver-dkms` or `openrazer-meta`), then add yourself to the `plugdev` group
+   (`sudo gpasswd -a $USER plugdev`) and log in again. The OpenRazer daemon and Polychromatic can stay installed
+   alongside Keyloom.
+
 3. **Pick a keyboard** on the home page.
 
 ## Where things are kept
@@ -63,6 +70,7 @@ Everything lives in `~/.local/share/keyloom` (or `$KEYLOOM_HOME`). Older version
 | `tools/OpenGK6X` | The OpenGK6X library |
 | `tools/7zip` | A standalone 7-Zip, used once to unpack the official GK6X installer |
 | `tools/rangoli` | Rangoli's keyboard list and key codes |
+| `tools/openrazer` | OpenRazer's device definitions (matrix sizes) and Polychromatic's key maps |
 | `vendor` | GK6X keyboard models and effect library |
 | `via` | Cached VIA keyboard definitions |
 | `hw` | Last settings written to Royal Kludge and Redragon keyboards (they can't report all of them back) |
@@ -75,8 +83,9 @@ GK6X profiles, macros and effects can be exported and imported under **Device �
 ```
 Keyloom (Rust, GPUI)  ──JSON lines over stdin/stdout──▶  bridge/gk6x_bridge.py (Python)
                                                            ├─ OpenGK6X                  GK6X keyboards
-                                                           ├─ shim/drivers.py           Royal Kludge, Redragon, QMK/VIA
-                                                           └─ shim/hid.py               hidraw access (no hidapi needed)
+                                                           ├─ shim/drivers.py           Royal Kludge, Redragon, QMK/VIA, Razer
+                                                           ├─ shim/hid.py               hidraw access (no hidapi needed)
+                                                           └─ /sys/bus/hid/drivers/razer*  Razer, through OpenRazer's kernel driver
 ```
 
 - `src/`: the app. `app.rs` holds state and talks to the backend; `ui.rs`, `device_view.rs` and `hw_view.rs` are the
@@ -96,8 +105,9 @@ Keyloom (Rust, GPUI)  ──JSON lines over stdin/stdout──▶  bridge/gk6x_b
 | --- | --- |
 | `KEYLOOM_HOME` | Use another data folder |
 | `KEYLOOM_DEMO=rk:258a:102,redragon` | Show demo keyboards without the hardware; nothing is written |
-| `KEYLOOM_OPEN=1` / `KEYLOOM_OPEN=<driver>` | Open the first GK6X keyboard, or the first one of a driver (`rk`, `redragon`, `via`), on start |
+| `KEYLOOM_OPEN=1` / `KEYLOOM_OPEN=<driver>` | Open the first GK6X keyboard, or the first one of a driver (`rk`, `redragon`, `via`, `razer`), on start |
 | `KEYLOOM_TAB=keys\|lighting\|live\|macros\|device` | Tab to show with `KEYLOOM_OPEN` |
+| `KEYLOOM_RAZER_SYSFS=<dir>` | Look for OpenRazer devices in this folder instead of `/sys/bus/hid/drivers`, to test with a fake device tree |
 
 ## Credits
 
@@ -106,6 +116,8 @@ Keyloom (Rust, GPUI)  ──JSON lines over stdin/stdout──▶  bridge/gk6x_b
   [gk64-python](https://github.com/wgwoods/gk64-python).
 - [Rangoli](https://github.com/rnayabed/rangoli) for the Royal Kludge protocol, keyboard layouts and key codes.
 - [VIA](https://www.caniusevia.com) for the QMK keyboard definitions and protocol.
+- [OpenRazer](https://github.com/openrazer/openrazer) (GPL-2.0) for the Razer driver and device definitions, and
+  [Polychromatic](https://github.com/polychromatic/polychromatic) (GPL-3.0) for the Razer key maps.
 - The Redragon Antonium Pro 108 support comes from the REDriver reverse-engineering project, extended with traces
   of the official Redragon software.
 - [Roboto](https://fonts.google.com/specimen/Roboto), Apache License 2.0 (`assets/fonts/LICENSE-Roboto.txt`), and
@@ -114,4 +126,4 @@ Keyloom (Rust, GPUI)  ──JSON lines over stdin/stdout──▶  bridge/gk6x_b
 ## License
 
 No license has been chosen for Keyloom yet. The downloaded components keep their own licenses (OpenGK6X is
-GPL-3.0).
+GPL-3.0, OpenRazer GPL-2.0).
