@@ -60,6 +60,50 @@ pub struct HwInfo {
     pub keys_note: String,
     #[serde(default)]
     pub lighting_note: String,
+    /// generic device settings (Logitech via Solaar): DPI, scroll wheel, Fn swap, key diversion, …
+    #[serde(default)]
+    pub settings: Vec<HwSetting>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct HwChoice {
+    pub id: i64,
+    pub label: String,
+}
+
+/// One device setting. `kind`: toggle, choice, range, map (a choice or number per key), toggles (one switch per
+/// key) or other (shown read-only as `text`).
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct HwSetting {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    pub kind: String,
+    #[serde(default)]
+    pub value: Value,
+    #[serde(default)]
+    pub choices: Vec<HwChoice>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    #[serde(default)]
+    pub keys: Vec<HwSettingKey>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub unreadable: bool,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct HwSettingKey {
+    pub key: i64,
+    pub label: String,
+    #[serde(default)]
+    pub value: Value,
+    #[serde(default)]
+    pub choices: Vec<HwChoice>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -303,6 +347,8 @@ pub enum Tab {
     Live,
     Macros,
     Device,
+    /// generic device settings (Logitech via Solaar)
+    Settings,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -445,6 +491,8 @@ pub struct Studio {
     pub busy: Option<Busy>,
     pub snack: Option<(String, Instant)>,
     pub sliders: SliderState,
+    /// open choice list for a long setting: (setting name, key for per-key settings)
+    pub setting_picker: Option<(String, Option<i64>)>,
     pub started: Instant,
 
     // text fields
@@ -561,6 +609,7 @@ impl Studio {
             busy: None,
             snack: None,
             sliders: SliderState::default(),
+            setting_picker: None,
             started: Instant::now(),
             search,
             combo,
@@ -714,7 +763,8 @@ impl Studio {
             self.backend = BackendState::NeedsSetup;
             return;
         };
-        if !setup::python_ok(&version) || !self.paths.opengk6x_installed() {
+        // OpenGK6X is optional: without it the bridge still runs every other driver
+        if !setup::python_ok(&version) {
             self.backend = BackendState::NeedsSetup;
             return;
         }
@@ -838,6 +888,7 @@ impl Studio {
                         "live" => Tab::Live,
                         "macros" => Tab::Macros,
                         "device" => Tab::Device,
+                        "settings" => Tab::Settings,
                         _ => Tab::Keys,
                     };
                 }
@@ -934,6 +985,7 @@ impl Studio {
             }
             match hw.slots.first() {
                 Some(s) => this.slot = s.id.clone(),
+                None if hw.lighting.is_none() && !hw.settings.is_empty() => this.tab = Tab::Settings,
                 None => this.tab = Tab::Lighting,
             }
             this.hw = Some(hw);
@@ -971,6 +1023,12 @@ impl Studio {
         cx.notify();
         let args = json!({"path": self.path(), "settings": settings});
         self.call_ok("hw_light", args, cx, |this, v, cx| {
+            // Solaar ignores zone effects while LED control is off, so the driver turned it on
+            if let Some(h) = this.hw.as_mut().filter(|h| h.driver == "logitech") {
+                for s in h.settings.iter_mut().filter(|s| s.name == "led_control" || s.name == "rgb_control") {
+                    s.value = json!(true);
+                }
+            }
             if let Ok(st) = serde_json::from_value::<HwLightState>(v) {
                 if let Some(l) = this.hw.as_mut().and_then(|h| h.lighting.as_mut()) {
                     l.state = st;
@@ -978,6 +1036,24 @@ impl Studio {
             }
             cx.notify();
         });
+    }
+
+    /// Change one generic device setting (`key` for per-key settings); the UI updates at once.
+    pub fn hw_setting(&mut self, name: &str, key: Option<i64>, value: Value, cx: &mut Context<Self>) {
+        if let Some(s) = self.hw.as_mut().and_then(|h| h.settings.iter_mut().find(|s| s.name == name)) {
+            match key {
+                None => s.value = value.clone(),
+                Some(k) => {
+                    if let Some(item) = s.keys.iter_mut().find(|i| i.key == k) {
+                        item.value = value.clone();
+                    }
+                }
+            }
+        }
+        self.setting_picker = None;
+        cx.notify();
+        let args = json!({"path": self.path(), "name": name, "key": key, "value": value});
+        self.call_ok("hw_setting", args, cx, |_, _, cx| cx.notify());
     }
 
     pub fn hw_write_paint(&mut self, cx: &mut Context<Self>) {

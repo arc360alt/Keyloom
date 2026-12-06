@@ -6,6 +6,7 @@
   Redragon          the models built into bridge/shim/drivers.py
   QMK / VIA         the-via/keyboards definitions, limited to the ones usevia.app publishes (supported_kbs.json)
   Razer             the OpenRazer daemon's hardware definitions (openrazer/openrazer on GitHub)
+  Logitech          the devices Solaar names in its descriptor table (pwr-Solaar/Solaar on GitHub)
 
 Usage: scripts/supported_keyboards.py [-o FILE]    (default: SUPPORTED_KEYBOARDS.md in the repo root)
 """
@@ -177,6 +178,39 @@ def razer():
     return sorted(rows.values(), key=lambda r: (r[2] != "Keyboard", r[0].lower())), "openrazer/openrazer"
 
 
+# --- Logitech (Solaar) ----------------------------------------------------------------------------------------
+def logitech():
+    import ast
+    src = fetch("https://raw.githubusercontent.com/pwr-Solaar/Solaar/HEAD/lib/logitech_receiver/descriptors.py")
+    rows = {}
+    for node in ast.walk(ast.parse(src)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_D" and node.args):
+            continue
+        try:
+            name = ast.literal_eval(node.args[0])
+        except ValueError:
+            continue
+        if not isinstance(name, str):
+            continue
+        kw = {}
+        for k in node.keywords:
+            try:
+                kw[k.arg] = ast.literal_eval(k.value)
+            except ValueError:
+                if isinstance(k.value, ast.Attribute):      # kind=DEVICE_KIND.headset
+                    kw[k.arg] = k.value.attr
+        kind = kw.get("kind") or next((k for word, k in [("Mouse", "mouse"), ("Keyboard", "keyboard"),
+                                                         ("Number Pad", "numpad"), ("Touchpad", "touchpad"),
+                                                         ("Trackball", "trackball")] if word in name), "")
+        wpid = kw.get("wpid") or ""
+        wpid = ", ".join(wpid) if isinstance(wpid, tuple) else wpid
+        usb = f"046d:{kw['usbid']:04x}" if isinstance(kw.get("usbid"), int) else ""
+        bt = f"046d:{kw['btid']:04x}" if isinstance(kw.get("btid"), int) else ""
+        title = name if name.lower().startswith("logitech") else f"Logitech {name}"
+        rows[(title, wpid, usb)] = (title, str(kind).replace("_", " ").capitalize(), wpid.lower(), usb, bt)
+    return sorted(rows.values(), key=lambda r: (r[1] != "Keyboard", r[0].lower())), "pwr-Solaar/Solaar"
+
+
 # --- output -------------------------------------------------------------------------------------------------
 def table(head, rows):
     esc = lambda s: str(s).replace("|", "\\|")
@@ -203,6 +237,11 @@ def main():
          "(openrazer.github.io). Lighting only: Razer keyboards can't remap keys in hardware. Mice, mats and other "
          "devices are listed too, since the same driver handles their main lighting zone. Keyloom's Razer support "
          "follows OpenRazer's driver interface but hasn't been tried on a real Razer device yet."),
+        ("Logitech", logitech, ("Device", "Type", "Receiver ID", "USB ID", "Bluetooth ID"),
+         "Driven by Solaar, which you install from your distribution (pwr-solaar.github.io/Solaar). Solaar handles "
+         "nearly every Logitech device that speaks HID++: anything paired to a Unifying, Bolt or Lightspeed "
+         "receiver, and many wired and Bluetooth devices. These are the ones its device table names; others usually "
+         "work too. What can be changed (DPI, lighting, Fn keys, buttons...) depends on the device."),
         ("QMK / VIA", via, ("Keyboard", "USB ID", "Folder", "VIA"),
          "QMK keyboards whose firmware has VIA enabled and whose definition is published by VIA. "
          "QMK keyboards without VIA can't be configured from a computer at runtime, so they aren't listed."),
@@ -214,7 +253,7 @@ def main():
             print(f"  failed: {e}", file=sys.stderr)
             rows, src = [], f"unavailable ({e})"
         print(f"  {len(rows)} models", file=sys.stderr)
-        noun = "device" if title == "Razer" else "keyboard"
+        noun = "device" if title in ("Razer", "Logitech") else "keyboard"
         sections.append((title, rows, f"{intro}\n\nSource: {src}. {len(rows)} {noun}{"" if len(rows) == 1 else "s"}.\n\n{table(head, rows)}"))
 
     total = sum(len(r) for _, r, _ in sections)

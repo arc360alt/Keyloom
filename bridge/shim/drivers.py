@@ -1,5 +1,5 @@
-"""Non-GK6X keyboards for Keyloom: Redragon (SinoWealth 258A:010C), Royal Kludge (Rangoli data), QMK/VIA and
-Razer (OpenRazer kernel driver).
+"""Non-GK6X keyboards for Keyloom: Redragon (SinoWealth 258A:010C), Royal Kludge (Rangoli data), QMK/VIA,
+Razer (OpenRazer kernel driver) and Logitech (Solaar).
 
 Every driver answers the same calls, so the app has one code path for all of them:
 
@@ -1434,10 +1434,10 @@ class Razer:
                 except Exception:
                     kinds = {}
                 for pid in pids:
-                    if kinds.get(pid, "keyboard") != "keyboard":
+                    if kinds.get(pid, "keyboard") not in ("keyboard", "mouse"):
                         continue
                     out.append({"path": f"razer:missing:{pid:04x}", "link": "USB", "wired": True,
-                                "product": "Razer keyboard", "model_id": None, "model_name": "Razer keyboard",
+                                "product": "Razer device", "model_id": None, "model_name": f"Razer {kinds.get(pid, 'keyboard')}",
                                 "driver": "razer", "usb_id": f"1532:{pid:04x}", "ok": False,
                                 "error": "Install the OpenRazer driver (openrazer-driver-dkms, or "
                                          "openrazer-meta on most distributions; see openrazer.github.io) "
@@ -1647,7 +1647,249 @@ class Razer:
         pass
 
 
-DRIVERS = {"redragon": Redragon(), "rk": RK(), "via": VIA(), "razer": Razer()}
+# =============================================================================================================
+# Logitech, through Solaar (pwr-solaar.github.io/Solaar)
+# =============================================================================================================
+# Solaar speaks Logitech's HID++ protocol for receivers (Unifying, Bolt, Lightspeed), Bluetooth and wired devices.
+# Its library needs pyudev, PyYAML and more, so it isn't something we can download and run: the user installs
+# Solaar from their distribution, and solaar_helper.py runs with that installation's Python. Settings (DPI, scroll
+# wheel, Fn swap, backlight, key diversion, ...) are shown generically; LED zone effects become the Lighting tab.
+
+class Logitech:
+    HELPER = Path(__file__).resolve().parent / "solaar_helper.py"
+    SPEED_STEPS = 10
+
+    def __init__(self):
+        self._dumps: dict[str, dict] = {}
+        self._list: tuple[tuple, float, list] | None = None   # (sysfs key, time, devices)
+        self._lock = threading.Lock()
+
+    # Solaar -------------------------------------------------------------------------------------------------
+    @staticmethod
+    def solaar():
+        """(python, lib dir or None) of the installed Solaar, or None."""
+        import shutil
+        exe = shutil.which("solaar")
+        if not exe:
+            return None
+        try:
+            first = Path(exe).read_text(errors="replace").splitlines()[0]
+        except (OSError, IndexError):
+            first = ""
+        py = None
+        if first.startswith("#!"):
+            parts = first[2:].split()
+            if parts and parts[0].endswith("/env") and len(parts) > 1:
+                py = shutil.which(parts[1])
+            elif parts:
+                py = parts[0]
+        py = py or shutil.which("python3")
+        root = Path(os.path.realpath(exe)).parent.parent         # what bin/solaar's init_paths() looks at
+        lib = next((str(d) for d in (root / "lib", root / "share/solaar/lib") if (d / "solaar/__init__.py").is_file()),
+                   None)
+        return py, lib
+
+    def _run(self, *args, timeout=40):
+        import subprocess
+        s = self.solaar()
+        if s is None:
+            raise Fail("Solaar isn't installed. Install it from your distribution (the package is usually called "
+                       "solaar), then press Refresh.")
+        py, lib = s
+        env = dict(os.environ)
+        if lib:
+            env["KEYLOOM_SOLAAR_LIB"] = lib
+        try:
+            r = subprocess.run([py, str(self.HELPER), *args], capture_output=True, text=True, timeout=timeout, env=env)
+        except subprocess.TimeoutExpired as e:
+            raise Fail("Solaar didn't answer in time (is the device asleep?).") from e
+        line = next((ln for ln in reversed(r.stdout.splitlines()) if ln.startswith("{")), None)
+        if line is None:
+            err = (r.stderr.strip().splitlines() or ["no output"])[-1]
+            raise Fail(f"Solaar failed: {err}")
+        reply = json.loads(line)
+        if not reply.get("ok"):
+            raise Fail(reply.get("error") or "Solaar failed.")
+        return reply["result"]
+
+    # devices ------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _sysfs():
+        """Logitech HID devices the kernel sees: [(name, driver, pid)]. Cheap, used to decide when to ask Solaar."""
+        import re
+        out = []
+        for d in sorted(Path("/sys/bus/hid/devices").glob("*:046D:*")):
+            m = re.fullmatch(r"[0-9A-F]{4}:046D:([0-9A-F]{4})\.[0-9A-F]+", d.name)
+            if not m:
+                continue
+            try:
+                uevent = (d / "uevent").read_text()
+            except OSError:
+                continue
+            name = next((ln[9:] for ln in uevent.splitlines() if ln.startswith("HID_NAME=")), "").strip()
+            drv = os.path.basename(os.path.realpath(d / "driver")) if (d / "driver").exists() else ""
+            out.append((name, drv, m.group(1).lower()))
+        return out
+
+    def find(self):
+        seen = self._sysfs()
+        hidpp = [x for x in seen if x[1] in ("logitech-hidpp-device", "logitech-djreceiver", "logitech-djdevice")]
+        if not seen:
+            return []
+        if self.solaar() is None:
+            names = sorted({n for n, drv, _ in hidpp if drv != "logitech-djreceiver"} or
+                           ({"Logitech receiver"} if hidpp else set()))
+            return [{"path": f"logitech:missing:{i}", "link": "USB", "wired": True, "product": n, "model_id": None,
+                     "model_name": n if n.startswith("Logitech") else f"Logitech {n}", "driver": "logitech",
+                     "usb_id": None, "ok": False,
+                     "error": "Install Solaar from your distribution (usually the package solaar) to configure "
+                              "Logitech devices, then press Refresh."} for i, n in enumerate(names)]
+        key = tuple(seen)
+        with self._lock:
+            if self._list and self._list[0] == key and time.time() - self._list[1] < 60:
+                found = self._list[2]
+            else:
+                found = self._run("list", timeout=30)
+                self._list = (key, time.time(), found)
+        out = []
+        for d in found:
+            name = d["name"] if d["name"].lower().startswith("logitech") else f"Logitech {d['name']}"
+            dev = {"path": f"logitech:{d['ident']}", "link": "USB", "wired": True, "product": name,
+                   "model_id": None, "model_name": name, "supported": True, "driver": "logitech",
+                   "usb_id": f"046d:{d['wpid'].lower()}" if d.get("wpid") else None, "ok": bool(d["online"])}
+            if not d["online"]:
+                dev["error"] = "Not answering: switch it on or move it to wake it up, then press Refresh."
+            out.append(dev)
+        return out
+
+    def _ident(self, path):
+        if not path.startswith("logitech:") or path.startswith("logitech:missing:"):
+            raise Fail("Install Solaar first.")
+        return path[len("logitech:"):]
+
+    # lighting -----------------------------------------------------------------------------------------------
+    def _effects(self, dump):
+        """Effects every zone offers, in the first zone's order: {id: effect}."""
+        zones = dump.get("zones") or []
+        if not zones:
+            return {}
+        first = {e["id"]: e for e in zones[0]["effects"]}
+        return {i: e for i, e in first.items() if all(any(x["id"] == i for x in z["effects"]) for z in zones[1:])} \
+            or first
+
+    def _st_name(self, ident):
+        import re
+        return f"logitech-{re.sub(r'[^A-Za-z0-9_-]', '_', ident)}.json"
+
+    def _state(self, ident, dump):
+        z = (dump.get("zones") or [{}])[0].get("value") or {}
+        effects = self._effects(dump)
+        st = _load_state(self._st_name(ident), {
+            "mode": z.get("ID", next(iter(effects), 0)), "brightness": z.get("intensity", 100) or 100,
+            "speed": 5, "color": f"{z.get('color', 0xffffff):06x}", "random": False, "sleep": 0})
+        if "ID" in z:                       # the device knows best what it's showing now
+            st["mode"] = z["ID"]
+            if "color" in z:
+                st["color"] = f"{z['color']:06x}"
+        return st
+
+    def _effect_value(self, eff, st):
+        """Keyloom's mode / color / speed / brightness -> one zone's LED effect value."""
+        p, defaults, ranges = eff["params"], eff.get("defaults", {}), eff.get("ranges", {})
+        s = max(1, min(self.SPEED_STEPS, int(st["speed"])))
+        v = {"ID": eff["id"]}
+        for name in p:
+            if name == "color":
+                v["color"] = int(st["color"].lstrip("#"), 16) & 0xFFFFFF
+            elif name == "speed":
+                v["speed"] = round(s * 255 / self.SPEED_STEPS)
+            elif name == "period":                      # shorter period = faster
+                lo, hi = ranges.get("period") or (1000, 20000)
+                lo, hi = (max(lo, 1000), min(hi, 10000)) if hi > 1000 else (lo, hi)
+                v["period"] = round(hi - (s - 1) * (hi - lo) / (self.SPEED_STEPS - 1))
+            elif name == "intensity":
+                v["intensity"] = max(1, min(100, int(st["brightness"])))
+            elif name == "saturation":
+                v["saturation"] = 255
+            else:                                       # ramp, form, direction: the effect's own defaults
+                v[name] = defaults.get(name, 0)
+        return v
+
+    def _lighting(self, ident, dump):
+        effects = self._effects(dump)
+        if not effects:
+            return None
+        st = self._state(ident, dump)
+        modes = [{"id": i, "label": e["label"], "color": "color" in e["params"],
+                  "speed": "speed" in e["params"] or "period" in e["params"],
+                  "brightness": "intensity" in e["params"], "random": False} for i, e in effects.items()]
+        return {"modes": modes, "brightness_max": 100, "speed_max": self.SPEED_STEPS, "speed_min": 1,
+                "has_random": False, "has_sleep": False,
+                "state": {k: st[k] for k in ("mode", "brightness", "speed", "color", "random", "sleep")},
+                "custom_mode": None, "paint_colors": {}}
+
+    # calls --------------------------------------------------------------------------------------------------
+    def open(self, path):
+        ident = self._ident(path)
+        dump = self._run("dump", ident)
+        self._dumps[ident] = dump
+        zones = len(dump.get("zones") or [])
+        name = dump["name"] if dump["name"].lower().startswith("logitech") else f"Logitech {dump['name']}"
+        return {"driver": "logitech", "driver_label": "Logitech (Solaar)", "keyboard": _keyboard_model(name, []),
+                "slots": [], "profiles": [], "actions": {"actions": [], "knob_actions": [], "macros": []},
+                "lighting": self._lighting(ident, dump), "paint": False, "settings": dump["settings"],
+                "keys_note": "", "lighting_note": (f"Effects go to all {zones} lighting zones. " if zones > 1 else "")
+                + "Keyloom turns on Solaar's LED control to set them."}
+
+    def bind(self, path, slot, key, binding):
+        raise Fail("Change Logitech key and button settings on the Settings tab.")
+
+    def light(self, path, s):
+        ident = self._ident(path)
+        dump = self._dumps.get(ident) or self._run("dump", ident)
+        st = self._state(ident, dump)
+        for k in ("mode", "brightness", "speed", "color"):
+            if k in s and s[k] is not None:
+                st[k] = s[k]
+        ops = []
+        ctrl = dump.get("control")
+        if ctrl and not next((x.get("value") for x in dump["settings"] if x["name"] == ctrl), False):
+            ops.append([ctrl, None, True])                 # Solaar ignores zone effects while LED control is off
+            for x in dump["settings"]:
+                if x["name"] == ctrl:
+                    x["value"] = True
+        for z in dump.get("zones") or []:
+            eff = next((e for e in z["effects"] if e["id"] == int(st["mode"])), None)
+            if eff:
+                z["value"] = self._effect_value(eff, st)
+                ops.append([z["name"], None, z["value"]])
+        if ops:
+            self._run("set", ident, json.dumps(ops))
+        _save_state(self._st_name(ident), st)
+        return {k: st[k] for k in ("mode", "brightness", "speed", "color", "random", "sleep")}
+
+    def paint(self, path, colors):
+        raise Fail("Per-key colors aren't supported for Logitech devices yet.")
+
+    def setting(self, path, name, key, value):
+        ident = self._ident(path)
+        self._run("set", ident, json.dumps([[name, key, value]]))
+        dump = self._dumps.get(ident)
+        for x in (dump or {}).get("settings", []):
+            if x["name"] == name:
+                if key is None:
+                    x["value"] = value
+                else:
+                    for k in x.get("keys", []):
+                        if k["key"] == key:
+                            k["value"] = value
+        return True
+
+    def stop(self):
+        pass
+
+
+DRIVERS = {"redragon": Redragon(), "rk": RK(), "via": VIA(), "razer": Razer(), "logitech": Logitech()}
 _BY_PATH: dict[str, str] = {}
 
 

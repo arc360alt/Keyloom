@@ -1,4 +1,4 @@
-//! Lighting and device pages for keyboards driven by drivers.py (Redragon, Royal Kludge, QMK/VIA, Razer): the keyboard
+//! Lighting and device pages for keyboards driven by drivers.py (Redragon, Royal Kludge, QMK/VIA, Razer, Logitech): the keyboard
 //! stores one lighting mode with brightness / speed / color, all written right away.
 
 use gpui::{AnyElement, Context, ParentElement, Styled, div, prelude::*, px, uniform_list};
@@ -37,6 +37,8 @@ impl Studio {
             Default::default()
         };
         let keyboard = self.keyboard_view(left_w - 32., kb_h, Some(&colors), cx);
+        // mice and other devices without a key layout (Logitech): no picture to show
+        let has_keys = self.kb.as_ref().map(|k| !k.keys.is_empty()).unwrap_or(false);
 
         let custom_label = light
             .custom_mode
@@ -46,10 +48,34 @@ impl Studio {
         // Writing per-key colors also selects the per-key effect, so the buttons only exist while it's selected.
         let saved_note = card().flex_none().child(div().flex().items_center().gap(px(10.)).p(px(16.))
             .child(icon("check", 20., theme::success()))
-            .child(body(format!(
-                "Effects and settings are saved to the keyboard as soon as you pick them, and stay after unplugging.{}",
-                if hw.paint && !custom { format!(" To color keys one by one, pick {}.", custom_label) } else { String::new() }
-            ))));
+            .child(div().max_w(px(left_w - 110.)).child(body(if hw.driver == "logitech" {
+                "Effects are applied through Solaar as soon as you pick them. Solaar sets them again whenever the \
+                 device reconnects, as long as it's running in the background."
+                    .to_string()
+            } else {
+                format!(
+                    "Effects and settings are saved to the keyboard as soon as you pick them, and stay after unplugging.{}",
+                    if hw.paint && !custom { format!(" To color keys one by one, pick {}.", custom_label) } else { String::new() }
+                )
+            }))));
+        // devices without a key layout (mice etc.): a swatch of the current effect instead of a keyboard picture
+        let swatch = {
+            let label = mode.as_ref().map(|m| m.label.clone()).unwrap_or_default();
+            let shows = mode.as_ref().map(|m| m.color).unwrap_or(false) && !random_on;
+            let area = div().h(px(120.)).w_full().rounded(px(8.));
+            let area = if shows {
+                area.bg(gpui::rgb(fill)).shadow(vec![crate::controls::glow(fill, 24.)])
+            } else if mode.as_ref().map(|m| m.speed).unwrap_or(false) {
+                area.bg(gpui::linear_gradient(90., gpui::linear_color_stop(gpui::rgb(0xff3d71), 0.), gpui::linear_color_stop(gpui::rgb(0x3d8bff), 1.)))
+            } else {
+                area.bg(gpui::rgba(0xffffff14))
+            };
+            card().flex_none().p(px(16.)).gap(px(12.))
+                .child(area)
+                .child(div().flex().justify_between().text_size(px(14.))
+                    .child(label)
+                    .child(div().text_color(theme::text_medium()).child(if shows { format!("#{}", st.color.trim_start_matches('#')) } else { String::new() })))
+        };
         let paint_card = (hw.paint && custom).then(|| {
             card().flex_none()
                 .child(card_header("Per-key colors", Some("Pick a color, click keys to paint them, then write the colors to the keyboard".into())))
@@ -81,7 +107,8 @@ impl Studio {
             .overflow_y_scroll()
             .h_full()
             .min_h_0()
-            .child(card().flex_none().p(px(16.)).items_center().child(keyboard))
+            .when(has_keys, |d| d.child(card().flex_none().p(px(16.)).items_center().child(keyboard)))
+            .when(!has_keys, |d| d.child(swatch))
             .when_some(self.busy.clone(), |d, b| d.child(card().child(div().p(px(12.)).child(body(format!("{}…", b.label))))))
             .when(!(hw.paint && custom), |d| d.child(saved_note))
             .children(paint_card)
@@ -192,7 +219,7 @@ impl Studio {
             .h_full()
             .min_h_0()
             .overflow_y_scroll()
-            .child(card().flex_none().child(card_header("Effect", Some(format!("Stored in the keyboard · {}", hw.driver_label)))).child(mode_list).child(div().h(px(8.))))
+            .child(card().flex_none().child(card_header("Effect", Some(if hw.driver == "logitech" { format!("Applied through Solaar · {}", hw.driver_label) } else { format!("Stored in the keyboard · {}", hw.driver_label) }))).child(mode_list).child(div().h(px(8.))))
             .child(card().flex_none().child(card_header("Settings", None)).child(controls))
             .child(div().flex_none().h(px(8.)));
 
@@ -226,6 +253,7 @@ impl Studio {
                 "via" => "QMK keyboards with VIA enabled: the layout comes from the VIA keyboard definitions (usevia.app); keys and lighting are read from and written to the keyboard directly, like in VIA.",
                 "rk" => "Royal Kludge and related SinoWealth keyboards: layouts and key codes come from the Rangoli project (github.com/rnayabed/rangoli). The keyboard can't report its settings, so the last ones written from here are shown.",
                 "redragon" => "Redragon Antonium Pro 108: based on the REDriver reverse engineering (USB captures of the official software). The keyboard can't report its settings, so the last ones written from here are shown.",
+                "logitech" => "Logitech mice, keyboards and other HID++ devices through Solaar (pwr-solaar.github.io/Solaar), which you install from your distribution. Keyloom runs your Solaar installation for every read and write, the same way `solaar config` does, so a running Solaar window and its saved settings stay in step.",
                 "razer" => "Razer devices through the OpenRazer kernel driver (openrazer.github.io), which you install from your distribution. Only the effects the driver offers for this model are listed; matrix sizes come from OpenRazer and key positions from Polychromatic's device maps. Razer keyboards can't remap keys in hardware.",
                 _ => "",
             }))))

@@ -30,6 +30,7 @@ impl Render for Studio {
             .child(self.app_bar(cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(page))
             .children(self.confirm_dialog(cx))
+            .children(self.setting_picker_dialog(cx))
             .when_some(self.snack.clone(), |d, (text, _)| d.child(snackbar(&text)))
     }
 }
@@ -37,7 +38,7 @@ impl Render for Studio {
 impl Studio {
     fn app_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let (title, subtitle) = match self.route {
-            Route::Home => ("Keyloom".to_string(), Some("Keyboard configurator: Skyloong / GK6X, Royal Kludge, Redragon, Razer, QMK / VIA".to_string())),
+            Route::Home => ("Keyloom".to_string(), Some("Keyboard configurator: Skyloong / GK6X, Royal Kludge, Redragon, Razer, Logitech, QMK / VIA".to_string())),
             Route::Settings => ("Settings".to_string(), None),
             Route::Device => (
                 self.dev.as_ref().map(|d| d.title()).unwrap_or_default(),
@@ -116,6 +117,7 @@ impl Studio {
             let tabs = [
                 (Tab::Keys, "keyboard", "Keys"),
                 (Tab::Lighting, "palette", "Lighting"),
+                (Tab::Settings, "tune", "Settings"),
                 (Tab::Live, "bolt", "Live RGB"),
                 (Tab::Macros, "code", "Macros"),
                 (Tab::Device, "info", "Device"),
@@ -124,10 +126,11 @@ impl Studio {
             let tabs: Vec<_> = tabs
                 .into_iter()
                 .filter(|(t, _, _)| match &hw {
-                    None => true,
+                    None => *t != Tab::Settings,
                     Some(h) => match t {
                         Tab::Keys => !h.slots.is_empty(),
                         Tab::Lighting => h.lighting.is_some(),
+                        Tab::Settings => !h.settings.is_empty(),
                         Tab::Device => true,
                         _ => false,
                     },
@@ -160,12 +163,18 @@ impl Studio {
     // ---------------------------------------------------------------------------------------------
     // home
 
-    fn home(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // the home column: up to 1200 px wide, 24 px padding each side
+        let col_w = f32::from(window.viewport_size().width).min(1200.) - 48.;
         let mut col = div().flex().flex_col().gap(px(20.)).p(px(24.)).max_w(px(1200.)).w_full().mx_auto();
 
         let ready = self.backend == BackendState::Ready;
-        if !ready || self.needs_data() || self.setup_progress.is_some() {
-            col = col.child(self.setup_card(cx));
+        // Python missing: nothing works yet, so setup comes first. Otherwise GK6X support is an optional extra
+        // shown under the keyboard list.
+        let gk6x_missing = !self.paths.opengk6x_installed() || self.needs_data();
+        let setup_first = !ready || self.setup_progress.is_some();
+        if setup_first {
+            col = col.child(self.setup_card(col_w, cx));
         }
 
         col = col.child(
@@ -177,8 +186,8 @@ impl Studio {
                     div()
                         .flex()
                         .flex_col()
-                        .child(div().text_size(px(24.)).child("Keyboards"))
-                        .child(body("Pick a keyboard to set up its keys, lighting and macros.")),
+                        .child(div().text_size(px(24.)).child("Keyboards & mice"))
+                        .child(body("Pick a keyboard or mouse to set up its keys, lighting and settings.")),
                 )
                 .when(self.scanning, |d| d.child(badge("Scanning…", theme::text_medium()))),
         );
@@ -189,8 +198,8 @@ impl Studio {
                 col = col.child(
                     card().p(px(32.)).items_center().gap(px(12.))
                         .child(icon("usb", 56., theme::text_disabled()))
-                        .child(div().text_size(px(18.)).child("No GK6X keyboard found"))
-                        .child(body("Connect your Skyloong / GK6X keyboard with its USB cable. Settings are written over the cable; they keep working on 2.4 GHz and Bluetooth afterwards.").text_center().max_w(px(520.)))
+                        .child(div().text_size(px(18.)).child("No keyboard or mouse found"))
+                        .child(body("Connect your keyboard or mouse. Keyloom works with Skyloong / GK6X, Royal Kludge, Redragon and QMK / VIA keyboards, and Razer and Logitech keyboards and mice; settings are written over the cable and keep working on 2.4 GHz and Bluetooth afterwards.").text_center().max_w(px(560.)))
                         .child(button("rescan", "Refresh", Btn::Outlined, Some("refresh"), true, cx.listener(|this, _, _, cx| this.scan(cx)))),
                 );
             } else {
@@ -207,6 +216,9 @@ impl Studio {
                         .child(button("retry", "Retry", Btn::Outlined, Some("refresh"), true, cx.listener(|this, _, _, cx| this.start_backend(cx))))
                         .child(button("reinstall", "Reinstall backend", Btn::Text, None, true, cx.listener(|this, _, _, cx| this.run_setup(SetupKind::Backend, None, cx))))),
             );
+        }
+        if !setup_first && gk6x_missing {
+            col = col.child(self.setup_card(col_w, cx));
         }
         div().id("home").size_full().overflow_y_scroll().child(col).into_any_element()
     }
@@ -230,6 +242,7 @@ impl Studio {
                     "rk" => "Royal Kludge",
                     "redragon" => "Redragon",
                     "razer" => "Razer (OpenRazer)",
+                    "logitech" => "Logitech (Solaar)",
                     other => other,
                 },
                 d.usb_id.clone().unwrap_or_else(|| "USB".into())
@@ -306,13 +319,14 @@ impl Studio {
         with_ripple(el, ("device", i), gpui::rgba(0xffffff33).into(), false).into_any_element()
     }
 
-    fn setup_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn setup_card(&self, col_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let python_ok = self.python.as_ref().map(|(_, v)| setup::python_ok(v)).unwrap_or(false);
         let backend_ok = self.paths.opengk6x_installed();
         let mut c = card()
             .child(
                 div()
                     .flex()
+                    .w_full()
                     .items_center()
                     .gap(px(16.))
                     .p(px(20.))
@@ -334,16 +348,23 @@ impl Studio {
                             .flex_1()
                             .min_w_0()
                             .gap(px(4.))
-                            .child(div().text_size(px(20.)).font_weight(FontWeight::MEDIUM).child(if backend_ok {
-                                "Download keyboard data"
-                            } else {
+                            .child(div().text_size(px(20.)).font_weight(FontWeight::MEDIUM).child(if !python_ok {
                                 "Set up Keyloom"
+                            } else if backend_ok {
+                                "Download GK6X keyboard data"
+                            } else {
+                                "Add Skyloong / GK6X support"
                             }))
-                            .child(body(
-                                "Keyloom talks to your keyboard through OpenGK6X, an open-source GK6X driver, and \
-                                 needs each model's key layout and the lighting-effect library from the official GK6X \
-                                 software. Everything is downloaded into Keyloom's own folder; nothing runs as root.",
-                            )),
+                            .child(body(if !python_ok {
+                                "Keyloom needs Python 3.11 or newer to talk to keyboards. Skyloong / GK6X keyboards \
+                                 also need the OpenGK6X driver and keyboard data, which can be downloaded below."
+                            } else {
+                                "Only needed for Skyloong / GK6X keyboards: Keyloom drives them through OpenGK6X, an \
+                                 open-source GK6X driver, with each model's key layout and the lighting-effect library \
+                                 from the official GK6X software. Everything is downloaded into Keyloom's own folder; \
+                                 nothing runs as root."
+                            // GPUI wraps text to the whole row's width otherwise (icon and padding not counted)
+                            }).max_w(px((col_w - 104.).max(200.)))),
                     ),
             )
             .child(
@@ -417,7 +438,9 @@ impl Studio {
     // ---------------------------------------------------------------------------------------------
     // settings
 
-    fn settings_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // GPUI wraps text to the column's width without the cards' padding: cap paragraphs to what fits
+        let text_w = f32::from(window.viewport_size().width).min(860.) - 48. - 32.;
         let backend_version = self.paths.opengk6x_version();
         let installed = self.paths.opengk6x_installed();
         let env = self.env.clone().unwrap_or_default();
@@ -482,7 +505,7 @@ impl Studio {
             .child(card_header("Device access", Some("Only needed if a keyboard shows “No permission”".into())))
             .child(
                 div().flex().flex_col().gap(px(8.)).px(px(16.)).pb(px(12.))
-                    .child(body("Linux only lets programs open a keyboard's configuration interface with a udev rule. OpenRGB's rules already include GK6X keyboards. To add Keyloom's own rule, run this once in a terminal, then replug the keyboard:"))
+                    .child(body("Linux only lets programs open a keyboard's configuration interface with a udev rule. OpenRGB's rules already include GK6X keyboards. To add Keyloom's own rule, run this once in a terminal, then replug the keyboard:").max_w(px(text_w)))
                     .child(
                         div().p(px(12.)).rounded(px(4.)).bg(gpui::rgb(0x0d0d0d)).font_family("monospace")
                             .text_size(px(12.)).text_color(theme::text_high())
@@ -500,8 +523,8 @@ impl Studio {
             .child(card_header("About", None))
             .child(
                 div().flex().flex_col().gap(px(6.)).px(px(16.)).pb(px(16.))
-                    .child(body("Keyloom 0.1 — one Material Design configurator for Skyloong / GK6X, Royal Kludge, Redragon, Razer and QMK / VIA keyboards."))
-                    .child(body("Keyboard protocol: OpenGK6X by AbdulWasayWk (GPL-3.0), building on pixeltris/GK6X (MIT). Keyboard data © the GK6X software's makers, extracted from your own download. 7-Zip by Igor Pavlov (LGPL). Roboto font (Apache-2.0)."))
+                    .child(body("Keyloom 0.1 — one Material Design configurator for Skyloong / GK6X, Royal Kludge, Redragon, Razer, Logitech and QMK / VIA keyboards.").max_w(px(text_w)))
+                    .child(body("Keyboard protocol: OpenGK6X by AbdulWasayWk (GPL-3.0), building on pixeltris/GK6X (MIT). Razer: OpenRazer (GPL-2.0) with Polychromatic's key maps (GPL-3.0). Logitech: your installed Solaar (GPL-2.0). Keyboard data © the GK6X software's makers, extracted from your own download. 7-Zip by Igor Pavlov (LGPL). Roboto font (Apache-2.0).").max_w(px(text_w)))
                     .child(info_row("Your settings", env.config_dir.clone()))
                     .child(info_row("Downloads & tools", root.display().to_string())),
             )

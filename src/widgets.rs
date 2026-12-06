@@ -215,6 +215,45 @@ pub fn chip(
     with_ripple(el, id, ink, false)
 }
 
+/// Material switch: a track with a thumb that slides right when on.
+pub fn switch(
+    id: impl Into<ElementId>,
+    on: bool,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let el = div()
+        .id(id.clone())
+        .relative()
+        .flex_none()
+        .w(px(40.))
+        .h(px(24.))
+        .when(enabled, |d| d.cursor_pointer().on_click(on_click))
+        .when(!enabled, |d| d.opacity(0.38))
+        .child(
+            div()
+                .absolute()
+                .top(px(5.))
+                .left(px(3.))
+                .w(px(34.))
+                .h(px(14.))
+                .rounded(px(7.))
+                .bg(if on { theme::primary_alpha(0x80) } else { gpui::rgba(0xffffff4d) }),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .left(px(if on { 20. } else { 0. }))
+                .size(px(20.))
+                .rounded_full()
+                .shadow_sm()
+                .bg(if on { theme::primary() } else { gpui::rgb(0xbdbdbd) }),
+        );
+    with_ripple(el, id, theme::primary_alpha(0x4d).into(), true)
+}
+
 /// A small, non-interactive status badge.
 pub fn badge(label: impl Into<SharedString>, color: Rgba) -> Div {
     let c: Hsla = color.into();

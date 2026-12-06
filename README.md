@@ -1,8 +1,8 @@
 # Keyloom
 
 A keyboard configurator for Linux with a Material Design interface, written in Rust with [GPUI](https://www.gpui.rs).
-It remaps keys and sets up lighting for several families of keyboards from one app, so a whole collection of
-different keyboards can be managed in one place.
+It remaps keys, sets up lighting and changes device settings for several families of keyboards (and Logitech and
+Razer mice) from one app, so a whole collection of different devices can be managed in one place.
 
 | Keyboards | Keys | Lighting |
 | --- | --- | --- |
@@ -10,18 +10,21 @@ different keyboards can be managed in one place.
 | **Royal Kludge** and other boards supported by [Rangoli](https://github.com/rnayabed/rangoli) (USB `258a`) | Full key map, including shortcuts and media keys | Every lighting mode with brightness, speed, sleep timer, single or random colors, and per-key colors in Custom mode |
 | **Redragon Antonium Pro 108** (`258a:010c`) | Every key on the normal layer, including M1–M4 | All built-in effects, each with its own color, brightness, speed and Colourful setting; Self-define per-key colors; solid / rainbow modes drawn by the computer |
 | **Razer** keyboards (and other Razer devices) through the [OpenRazer](https://openrazer.github.io) driver | Not possible: Razer keyboards can't remap keys in hardware | Every effect OpenRazer offers for the model (static, breathing, spectrum, wave, reactive, starlight, wheel), brightness, and per-key colors |
+| **Logitech** keyboards, mice and other HID++ devices through [Solaar](https://pwr-solaar.github.io/Solaar/) | Button and key actions, Fn swap and the other settings Solaar offers, on a Settings page (DPI, scroll wheel, backlight, …) | The device's LED effects (static, pulse, breathe, cycle, wave, …) with color, speed and brightness, on every lighting zone |
 | **QMK keyboards with VIA enabled** ([caniusevia.com](https://caniusevia.com)) | Every layer, including layer keys (MO / TG / TO), media keys, mouse buttons and shortcuts | RGB Matrix, RGB Light or backlight: effect, brightness, speed and color, saved to the keyboard |
 
-The full list of about 2,600 models is in [SUPPORTED_KEYBOARDS.md](SUPPORTED_KEYBOARDS.md). Regenerate it with
+The full list of about 2,750 models is in [SUPPORTED_KEYBOARDS.md](SUPPORTED_KEYBOARDS.md). Regenerate it with
 `scripts/supported_keyboards.py`.
 
-Changes to Royal Kludge, Redragon, Razer and QMK keyboards are written to the keyboard as soon as you make them. GK6X
+Changes to Royal Kludge, Redragon, Razer, Logitech and QMK keyboards are written to the keyboard as soon as you make them. GK6X
 profiles are edited first and written with **Apply to keyboard**.
 
 ## Requirements
 
 - Linux with a GPU driver that supports Vulkan (GPUI renders with Vulkan).
 - Python 3.11 or newer, used by the keyboard backend. No Python packages are needed.
+- For Razer devices: the [OpenRazer](https://openrazer.github.io) driver. For Logitech devices:
+  [Solaar](https://pwr-solaar.github.io/Solaar/). Both come from your distribution (see below).
 - To build: Rust 1.85 or newer (edition 2024), plus the usual GPUI build dependencies (a C compiler, `pkg-config`,
   and the development files for `libxkbcommon`, `libxcb`, `wayland`, `fontconfig` and `freetype`).
 
@@ -34,8 +37,9 @@ cargo build --release
 
 ## First start
 
-1. **Download the backend.** The setup card on the home page downloads everything into Keyloom's own folder; nothing
-   is installed system-wide. To do the same from a terminal:
+1. **Skyloong / GK6X keyboards only: download the GK6X backend.** Every other keyboard works without it. The
+   "Add Skyloong / GK6X support" card on the home page downloads everything into Keyloom's own folder; nothing is
+   installed system-wide. To do the same from a terminal:
 
    ```sh
    keyloom --setup official   # OpenGK6X + the official GK6X keyboard data (about 144 MB download)
@@ -57,6 +61,11 @@ cargo build --release
    called `openrazer-driver-dkms` or `openrazer-meta`), then add yourself to the `plugdev` group
    (`sudo gpasswd -a $USER plugdev`) and log in again. The OpenRazer daemon and Polychromatic can stay installed
    alongside Keyloom.
+
+   **Logitech** devices are handled by Solaar, which Keyloom runs from your own installation: install it from your
+   distribution (the package is usually called `solaar`; on Void Linux, `Solaar`). Its package includes the udev
+   rule for Logitech receivers. Keyloom makes every change the same way `solaar config` does, so the Solaar window
+   can stay open and its saved settings stay in step with Keyloom's.
 
 3. **Pick a keyboard** on the home page.
 
@@ -83,9 +92,10 @@ GK6X profiles, macros and effects can be exported and imported under **Device �
 ```
 Keyloom (Rust, GPUI)  ──JSON lines over stdin/stdout──▶  bridge/gk6x_bridge.py (Python)
                                                            ├─ OpenGK6X                  GK6X keyboards
-                                                           ├─ shim/drivers.py           Royal Kludge, Redragon, QMK/VIA, Razer
+                                                           ├─ shim/drivers.py           Royal Kludge, Redragon, QMK/VIA, Razer, Logitech
                                                            ├─ shim/hid.py               hidraw access (no hidapi needed)
-                                                           └─ /sys/bus/hid/drivers/razer*  Razer, through OpenRazer's kernel driver
+                                                           ├─ /sys/bus/hid/drivers/razer*  Razer, through OpenRazer's kernel driver
+                                                           └─ shim/solaar_helper.py     Logitech, run with your Solaar installation's Python
 ```
 
 - `src/`: the app. `app.rs` holds state and talks to the backend; `ui.rs`, `device_view.rs` and `hw_view.rs` are the
@@ -95,7 +105,9 @@ Keyloom (Rust, GPUI)  ──JSON lines over stdin/stdout──▶  bridge/gk6x_b
   `{"id": 1, "ok": true, "result": …}`. It can also be run once from a shell for testing, e.g.
   `python3 bridge/gk6x_bridge.py devices`.
 - `bridge/shim/drivers.py`: every non-GK6X keyboard behind one interface (`find`, `open`, `bind`, `light`,
-  `paint`), so the app has a single code path for all of them.
+  `paint`, and `setting` for Logitech's generic settings), so the app has a single code path for all of them.
+- `bridge/shim/solaar_helper.py`: lists Logitech devices, reads their settings as JSON and applies changes through
+  `solaar config`'s own code. It runs with the Python of the installed Solaar, never with Keyloom's.
 - `bridge/shim/redragon_blobs.py`: reference reports and the key layout for the Redragon Antonium Pro 108, taken from
   USB captures and traces of the official Redragon software.
 
@@ -105,8 +117,8 @@ Keyloom (Rust, GPUI)  ──JSON lines over stdin/stdout──▶  bridge/gk6x_b
 | --- | --- |
 | `KEYLOOM_HOME` | Use another data folder |
 | `KEYLOOM_DEMO=rk:258a:102,redragon` | Show demo keyboards without the hardware; nothing is written |
-| `KEYLOOM_OPEN=1` / `KEYLOOM_OPEN=<driver>` | Open the first GK6X keyboard, or the first one of a driver (`rk`, `redragon`, `via`, `razer`), on start |
-| `KEYLOOM_TAB=keys\|lighting\|live\|macros\|device` | Tab to show with `KEYLOOM_OPEN` |
+| `KEYLOOM_OPEN=1` / `KEYLOOM_OPEN=<driver>` | Open the first GK6X keyboard, or the first one of a driver (`rk`, `redragon`, `via`, `razer`, `logitech`), on start |
+| `KEYLOOM_TAB=keys\|lighting\|live\|macros\|device\|settings` | Tab to show with `KEYLOOM_OPEN` |
 | `KEYLOOM_RAZER_SYSFS=<dir>` | Look for OpenRazer devices in this folder instead of `/sys/bus/hid/drivers`, to test with a fake device tree |
 
 ## Credits
@@ -116,6 +128,7 @@ Keyloom (Rust, GPUI)  ──JSON lines over stdin/stdout──▶  bridge/gk6x_b
   [gk64-python](https://github.com/wgwoods/gk64-python).
 - [Rangoli](https://github.com/rnayabed/rangoli) for the Royal Kludge protocol, keyboard layouts and key codes.
 - [VIA](https://www.caniusevia.com) for the QMK keyboard definitions and protocol.
+- [Solaar](https://github.com/pwr-Solaar/Solaar) (GPL-2.0) for Logitech devices, run from your own installation.
 - [OpenRazer](https://github.com/openrazer/openrazer) (GPL-2.0) for the Razer driver and device definitions, and
   [Polychromatic](https://github.com/polychromatic/polychromatic) (GPL-3.0) for the Razer key maps.
 - The Redragon Antonium Pro 108 support comes from the REDriver reverse-engineering project, extended with traces
@@ -126,4 +139,4 @@ Keyloom (Rust, GPUI)  ──JSON lines over stdin/stdout──▶  bridge/gk6x_b
 ## License
 
 No license has been chosen for Keyloom yet. The downloaded components keep their own licenses (OpenGK6X is
-GPL-3.0, OpenRazer GPL-2.0).
+GPL-3.0, OpenRazer and Solaar GPL-2.0).

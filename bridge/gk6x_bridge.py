@@ -43,19 +43,24 @@ def emit(obj: dict):
         _OUT.flush()
 
 
-from opengk6x import bindings as b                             # noqa: E402
-from opengk6x import device                                    # noqa: E402
-from opengk6x import effects as fx                             # noqa: E402
-from opengk6x import live as lv                                # noqa: E402
-from opengk6x import protocol as p                             # noqa: E402
-from opengk6x import session, transfer                         # noqa: E402
-from opengk6x import vendordata                                # noqa: E402
-from opengk6x.layouts import (KNOB_ACTIONS, LAYOUTS, default_layout, display_keys,  # noqa: E402
-                              knobs, screen_area)
-from opengk6x.macros import REPEAT_MODES, Macro, parse_text, to_text  # noqa: E402
-from opengk6x.profile import js_parse_int                      # noqa: E402
-from opengk6x.store import SLOT_MODES, STANDARD, Profile, Store, presets  # noqa: E402
-import drivers                                                  # noqa: E402  (Redragon, RK, QMK/VIA)
+# OpenGK6X is only needed for GK6X keyboards: without it, the other drivers (drivers.py) still work.
+try:
+    from opengk6x import bindings as b                             # noqa: E402
+    from opengk6x import device                                    # noqa: E402
+    from opengk6x import effects as fx                             # noqa: E402
+    from opengk6x import live as lv                                # noqa: E402
+    from opengk6x import protocol as p                             # noqa: E402
+    from opengk6x import session, transfer                         # noqa: E402
+    from opengk6x import vendordata                                # noqa: E402
+    from opengk6x.layouts import (KNOB_ACTIONS, LAYOUTS, default_layout, display_keys,  # noqa: E402
+                                  knobs, screen_area)
+    from opengk6x.macros import REPEAT_MODES, Macro, parse_text, to_text  # noqa: E402
+    from opengk6x.profile import js_parse_int                      # noqa: E402
+    from opengk6x.store import SLOT_MODES, STANDARD, Profile, Store, presets  # noqa: E402
+    GK6X_MISSING = None
+except ImportError as _e:
+    GK6X_MISSING = _e
+import drivers                                                  # noqa: E402  (Redragon, RK, QMK/VIA, Razer, Logitech)
 
 
 class Fail(Exception):
@@ -97,7 +102,15 @@ def _timed_write(self, packets, progress=None):
     return replies
 
 
-device.Keyboard.write = _timed_write
+if GK6X_MISSING is None:
+    device.Keyboard.write = _timed_write
+    DeviceError = device.DeviceError
+else:
+    class DeviceError(Exception):
+        pass
+
+# commands that work without OpenGK6X (every keyboard that isn't a GK6X)
+NO_GK6X_COMMANDS = {"devices", "env", "hw_open", "hw_bind", "hw_light", "hw_paint", "hw_setting"}
 
 
 def vendor() -> "vendordata.VendorData":
@@ -108,13 +121,15 @@ def vendor() -> "vendordata.VendorData":
 
 
 def vendor_or_none():
+    if GK6X_MISSING is not None:
+        return None
     try:
         return vendordata.VendorData()
     except vendordata.VendorDataMissing:
         return None
 
 
-STORE = Store()
+STORE = Store() if GK6X_MISSING is None else None
 
 
 # --- devices -------------------------------------------------------------------------------------
@@ -159,7 +174,7 @@ def model_name(v, model_id: int) -> str | None:
 def cmd_devices(a):
     v = vendor_or_none()
     out = []
-    for f in device.find():
+    for f in device.find() if GK6X_MISSING is None else []:
         path = f.path.decode()
         d = {"path": path, "link": f.link, "wired": f.pid == p.PID_WIRED, "product": f.product.strip()}
         try:
@@ -201,6 +216,14 @@ def cmd_hw_bind(a):
 
 def cmd_hw_light(a):
     return drivers.driver_for(a["path"]).light(a["path"], a.get("settings") or {})
+
+
+def cmd_hw_setting(a):
+    """Change one device setting (Logitech via Solaar): {path, name, key (or null), value}."""
+    drv = drivers.driver_for(a["path"])
+    if not hasattr(drv, "setting"):
+        raise Fail("This keyboard has no device settings.")
+    return drv.setting(a["path"], a["name"], a.get("key"), a.get("value"))
 
 
 def cmd_hw_paint(a):
@@ -741,7 +764,7 @@ def cmd_env(a):
         library = len(list(le.glob("*.le"))) if le.is_dir() else 0
     return {"python": sys.version.split()[0], "opengk6x": str(OPENGK6X_DIR),
             "vendor_dir": str(v.root) if v else None, "models": models, "library_effects": library,
-            "config_dir": str(STORE.root)}
+            "config_dir": str(STORE.root) if STORE else None, "gk6x": GK6X_MISSING is None}
 
 
 def cmd_setup_data(a):
@@ -785,13 +808,15 @@ def handle(msg: dict):
     fn = COMMANDS.get(cmd)
     if fn is None:
         return {"id": req, "ok": False, "error": f"unknown command {cmd!r}"}
+    if GK6X_MISSING is not None and cmd not in NO_GK6X_COMMANDS:
+        return {"id": req, "ok": False, "error": "GK6X keyboards need the OpenGK6X backend: download it on the home page."}
     try:
         args = msg.get("args") or {}
         result = fn(args, req) if cmd in WITH_PROGRESS else fn(args)
         return {"id": req, "ok": True, "result": result}
     except (Fail, drivers.Fail) as e:
         return {"id": req, "ok": False, "error": str(e)}
-    except device.DeviceError as e:
+    except DeviceError as e:
         return {"id": req, "ok": False, "error": f"Keyboard: {e}"}
     except Exception as e:
         traceback.print_exc()

@@ -1,5 +1,5 @@
 //! Keyloom: a Material Design keyboard configurator (keys, lighting, macros) for Skyloong / GK6X, Royal Kludge,
-//! Redragon, Razer (OpenRazer) and QMK / VIA keyboards.
+//! Redragon, Razer (OpenRazer), Logitech (Solaar) and QMK / VIA keyboards.
 
 mod app;
 mod assets;
@@ -7,6 +7,7 @@ mod bridge;
 mod controls;
 mod device_view;
 mod hw_view;
+mod settings_view;
 mod setup;
 mod text_input;
 mod theme;

@@ -26,6 +26,7 @@ const BRIDGE_PY: &str = include_str!("../bridge/gk6x_bridge.py");
 const SHIM_PY: &str = include_str!("../bridge/shim/hid.py");
 const DRIVERS_PY: &str = include_str!("../bridge/shim/drivers.py");
 const REDRAGON_PY: &str = include_str!("../bridge/shim/redragon_blobs.py");
+const SOLAAR_PY: &str = include_str!("../bridge/shim/solaar_helper.py");
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -104,6 +105,7 @@ impl Paths {
         write_if_changed(&dir.join("shim/hid.py"), SHIM_PY)?;
         write_if_changed(&dir.join("shim/drivers.py"), DRIVERS_PY)?;
         write_if_changed(&dir.join("shim/redragon_blobs.py"), REDRAGON_PY)?;
+        write_if_changed(&dir.join("shim/solaar_helper.py"), SOLAAR_PY)?;
         Ok(())
     }
 }

@@ -49,6 +49,7 @@ impl Studio {
             return match self.tab {
                 Tab::Keys => self.keys_tab(vw, vh, cx),
                 Tab::Device => self.hw_device_tab(cx),
+                Tab::Settings => self.hw_settings_tab(cx),
                 _ => self.hw_lighting_tab(vw, vh, cx),
             };
         }
@@ -57,7 +58,7 @@ impl Studio {
             Tab::Lighting => self.lighting_tab(vw, vh, cx),
             Tab::Live => self.live_tab(vw, vh, cx),
             Tab::Macros => self.macros_tab(cx),
-            Tab::Device => self.device_tab(cx),
+            Tab::Device | Tab::Settings => self.device_tab(cx),
         }
     }
 
